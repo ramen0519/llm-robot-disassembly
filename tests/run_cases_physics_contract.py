@@ -1,4 +1,4 @@
-"""Offline Responses transport + actual RedMax + actual encoder. Never sends HTTP."""
+"""Offline Responses transport + actual RedMax + measured initial CAD relations. Never sends HTTP."""
 import json
 from pathlib import Path
 import sys
@@ -42,10 +42,15 @@ if __name__=='__main__':
     frozen=read(out/'query/frozen_index.json')
     retrieval=read(out/'query/retrieval.json')
     assert frozen['case_ids']==[cid] and read(out/'collect/frozen_index.json')['case_ids']==[]
-    assert any(cid in r['hit_ids'] for r in retrieval['lookups'])
+    matched=next(r for r in retrieval['lookups'] if cid in r['hit_ids'])
+    assert matched['method']==frozen['retrieval_method']=='initial-cad-part-relations/v1'
+    assert matched['relation_index']==frozen['relation_index']
+    assert set(matched['hits'][0]['components'])=={'target_shape','neighbour_shape','initial_layout'}
+    assert matched['failure_relation']['role']=='reported_by_stability_check'
+    assert list((out/'collect'/'checks').glob('*_target.png')) and not list((out/'collect'/'checks').glob('*_embedding.npy'))
     assert any(cid in r['applied'] for r in retrieval['decisions'])
     assert query['new_cases'][0] not in frozen['case_ids']
-    write(out/'verification.json',dict(physics='actual RedMax',images='actual PNG + DINOv2',provider='offline responses double',
+    write(out/'verification.json',dict(physics='actual RedMax',images='actual rendered PNG',retrieval_method=matched['method'],image_embedding_used=False,provider='offline responses double',
         guidance='explicit fixture text',model_selection='explicit fixture citation',live_model_calls=0,
         collection=train['run_id'],source_case=cid,query=query['run_id'],frozen_index=frozen['index'],
         local_resolution=True,registered_in_test_namespace=True,retrieved=True,fixture_citation=True,

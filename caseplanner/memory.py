@@ -1,4 +1,4 @@
-"""Incident lineage, version-pinned image retrieval and run-start library snapshots."""
+"""Incident lineage, frozen relation retrieval and archived image comparison."""
 import json
 import shutil
 import sqlite3
@@ -9,6 +9,8 @@ import numpy as np
 from PIL import Image
 from . import CASE_COLLECTION
 from .images import CAMERA
+from .relation_lessons import freeze_relations, relation_digest, retrieve
+from .relations import METHOD, RANKING
 from .io import digest, location, read, sha, write
 
 PAIRS={('path','path_search_failed'),('path','timeout'),('stability','stability_failed'),
@@ -125,9 +127,23 @@ def verified(chain,start,target):
     return True
 
 
+def case_domain(backend, profile, *, offline=False):
+    domain = 'offline_contract' if offline else 'research'
+    if backend != 'redmax' or profile not in ('asap', 'earth'):
+        raise ValueError('unsupported disassembly verifier or gravity profile')
+    if profile == 'asap':
+        domain += '_asap'
+    return domain
+
+
+CASE_DOMAINS = {case_domain('redmax', profile, offline=offline)
+                for profile in ('earth', 'asap')
+                for offline in (False, True)}
+
+
 class Library:
-    def __init__(self,root,excluded=(),enabled=True,frozen_file=None,domain='research'):
-        if domain not in ('research','offline_contract'): raise ValueError('invalid case domain')
+    def __init__(self,root,excluded=(),enabled=True,frozen_file=None,domain='research',excluded_source=None):
+        if domain not in CASE_DOMAINS: raise ValueError('invalid case domain')
         self.domain=domain
         self.root=location(root)
         self.root.mkdir(parents=True,exist_ok=True)
@@ -150,6 +166,9 @@ class Library:
                 raise ValueError('test and research memories cannot mix')
             rows = db.execute('SELECT family, data FROM cases ORDER BY id').fetchall() if enabled else []
         self.frozen=[json.loads(data) for family,data in rows if family not in excluded]
+        if excluded_source:
+            self.frozen=[c for c in self.frozen if c.get('parent_sha256')!=excluded_source]
+        snapshot = None
         if frozen_file is not None:
             snapshot=read(frozen_file)
             if snapshot.get('collection') != CASE_COLLECTION or snapshot.get('domain') != domain:
@@ -167,6 +186,13 @@ class Library:
                 self.frozen=[available[cid] for cid,h in pairs]
         self.index = self._index_digest([[c['id'], c['bundle_sha256']] for c in self.frozen])
 
+        self.relations = freeze_relations(self.root, domain, CASE_COLLECTION, self.frozen, enabled, snapshot)
+        self.relation_records = [[cid, val[0]] for cid,val in self.relations.items()]
+        self.relation_index = relation_digest(self.index, self.relation_records)
+
+    def search_relations(self, query):
+        return retrieve(self.relations, query)
+
     def _index_digest(self, pairs):
         return digest({'collection': CASE_COLLECTION, 'domain': self.domain, 'records': pairs})
 
@@ -174,12 +200,13 @@ class Library:
         records = [dict(id=c['id'], source_run=c['run_id'], family=c['family'], bundle_sha256=c['bundle_sha256'])
                    for c in self.frozen]
         return dict(collection=CASE_COLLECTION, domain=self.domain, index=self.index,
+                    retrieval_method=METHOD, ranking_policy=RANKING, relation_index=self.relation_index, relation_records=self.relation_records,
                     case_ids=[c['id'] for c in records], records=records)
 
-    def register(self,event,guide,facts,family,run,embedding):
+    def register(self,event,guide,facts,family,run,embedding,relation_lesson=None):
         if event['state']!='resolved' or not verified(event['chain'],event['node'],event['target']):
             raise ValueError('unverified origin-to-target chain')
-        if self.domain=='research' and event.get('guidance_provider')!='openai_responses':
+        if self.domain.startswith('research') and event.get('guidance_provider')!='openai_responses':
             raise ValueError('research case requires real guidance provenance')
         if not validate_guidance(guide,facts): return None
         if 'failure' in facts:
@@ -192,7 +219,19 @@ class Library:
         obs=event['representative']
         bundle=dict(event=event,guidance=guide,facts=facts,source_run=event['run_id'],source_dir=str(run),
                     family=family,embedding=embedding,domain=self.domain,collection=CASE_COLLECTION)
+        provenance=run/'input/source_provenance.json'
+        parent_hash=read(provenance).get('sha256') if provenance.is_file() else None
+        if parent_hash: bundle['parent_sha256']=parent_hash
         refs=set(event.get('failed_check_refs',[]))
+        if relation_lesson is not None:
+            if relation_lesson['case_id']!=cid or relation_lesson['schema']!=METHOD:
+                raise ValueError('relation lesson origin mismatch')
+            bundle['relation_lesson']=relation_lesson
+            refs.add('input/surface_distances.json')
+            if obs.get('png'):
+                if sha(run/obs['png']) != obs['png_sha256']: raise ValueError('changed representative image')
+                refs.add(obs['png'])
+        if provenance.is_file(): refs.add('input/source_provenance.json')
         for step in event['chain']:
             refs.update(step.get('check_evidence',[]))
             if step.get('path'): refs.add(step['path'])
@@ -201,6 +240,8 @@ class Library:
         bundle['raw_artifacts']={p:sha(run/p) for p in sorted(refs)}
         manifest=dict(id=cid,collection=CASE_COLLECTION,family=family,run_id=event['run_id'],stage=obs['stage'],outcome=obs['outcome'],
                       guidance=guide,bundle_sha256=digest(bundle),embedding=embedding)
+        if relation_lesson is not None: manifest['relation_sha256']=digest(relation_lesson)
+        if parent_hash: manifest['parent_sha256']=parent_hash
         with sqlite3.connect(str(self.root/'index.sqlite'),timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
             exists=db.execute('SELECT data FROM cases WHERE id=?',(cid,)).fetchone()
@@ -230,6 +271,7 @@ class Library:
         return cid
 
     def search(self,observation,vector,version):
+        """Historical DINO retrieval for reproducing earlier experiments."""
         stage,outcome=observation['stage'],observation['outcome']
         if vector is None or (stage,outcome) not in PAIRS: return []
         vector=normalized(vector)

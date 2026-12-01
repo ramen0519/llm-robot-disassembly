@@ -49,8 +49,9 @@ class Scene:
         half=max(.001,np.max(np.abs(xyz[:,:2]-ctr[:2]))*1.1)
         return basis,ctr,half
 
-    def render(self, poses, path=None, camera=None, direction=(0,0,1), size=768, **framing):
-        world=self.world(poses)
+    def render(self, poses, path=None, camera=None, direction=(0,0,1), size=768, colors=None, world=None, **framing):
+        if world is None:
+            world=self.world(poses)
         basis,ctr,half=camera or self.camera(world,direction,**framing)
         im=np.full((size,size,3),247,dtype=np.uint8)
         depth=np.full((size,size),-np.inf)
@@ -59,7 +60,8 @@ class Scene:
             coord[:,:2]*=size/(2*half)
             coord[:,0]+=size/2
             coord[:,1]=size/2-coord[:,1]
-            color=COLORS[sorted(self.meshes).index(p)%len(COLORS)]
+            color=(np.asarray(colors[p]) if colors is not None and p in colors
+                   else COLORS[sorted(self.meshes).index(p)%len(COLORS)])
             from .raster import backend,draw
             raster=backend()
             if raster is not None:

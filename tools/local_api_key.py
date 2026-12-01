@@ -14,7 +14,10 @@ import sys
 import tempfile
 import warnings
 
-from run_luna_experiment import ROOT, safe
+import stat
+
+# Keep the original user-bound credential location across planner upgrades.
+ROOT = Path('C:/dev/disassembly_codex_ready_v2')
 
 MAGIC = b'ASAP-OPENAI-DPAPI-v1\x00'
 ENTROPY = b'disassembly_codex_ready_v2/openai_api_key/v1'
@@ -66,7 +69,18 @@ def _crypt(data: bytes, decrypt: bool) -> bytes:
 
 
 def key_path(root=ROOT):
-    return safe(safe(root) / '.secrets/openai_api_key.dpapi')
+    base = Path(root)
+    if not base.is_absolute() or '..' in base.parts or not base.is_relative_to(ROOT):
+        raise ValueError('credential directory is outside the trusted project')
+    path = base / '.secrets/openai_api_key.dpapi'
+    for item in (*reversed(path.parents), path):
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise ValueError('links and reparse points are excluded')
+    return path
 
 
 def save_key(key, root=ROOT, *, replace=False):

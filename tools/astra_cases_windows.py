@@ -12,12 +12,14 @@ ROOT=Path(__file__).resolve().parents[1]
 CFG=json.loads((ROOT/'configs/astra_cases_v1.json').read_text(encoding='utf8'))
 
 
-def main():
+def main(argv=None):
     p=argparse.ArgumentParser()
     p.add_argument('--check-model',action='store_true')
+    p.add_argument('--wall-seconds',type=int,help='Optional Windows-run outer deadline, including CAD preparation.')
     p.add_argument('--credential-root',type=Path,default=Path('C:/dev/disassembly_codex_ready_v2'))
     p.add_argument('argv',nargs=argparse.REMAINDER)
-    args=p.parse_args()
+    args=p.parse_args(argv)
+    if args.wall_seconds is not None and args.wall_seconds<1: p.error('positive outer deadline required')
     argv=args.argv[1:] if args.argv[:1]==['--'] else args.argv
     if not args.check_model and not argv: p.error('provide run arguments after --')
     if ROOT.drive.upper()!='F:': raise ValueError('use the F research checkout')
@@ -49,7 +51,8 @@ def main():
         env=os.environ.copy()
         if paid: env['WSLENV']=':'.join(x for x in [env.get('WSLENV',''),'OPENAI_API_KEY/u'] if x)
         runtime=linux+'/.runtime/'
-        cmd=['wsl','-d','ASAP-Ubuntu','-u','root','--cd',linux,'--','env','OMP_NUM_THREADS=1','OPENBLAS_NUM_THREADS=1',
+        guard=(['/usr/bin/timeout','--signal=INT','--kill-after=15s',str(args.wall_seconds)] if args.wall_seconds else [])
+        cmd=['wsl','-d','ASAP-Ubuntu','-u','root','--cd',linux,'--exec']+guard+['/usr/bin/env','OMP_NUM_THREADS=1','OPENBLAS_NUM_THREADS=1',
             'MKL_NUM_THREADS=1','PYTHONDONTWRITEBYTECODE=1','MPLBACKEND=Agg','MPLCONFIGDIR='+runtime+'mpl',
             'XDG_CACHE_HOME='+runtime+'cache','TMPDIR='+runtime+'tmp','/opt/asap-research/envs/asap/bin/python','-B','-u',
             'tools/run_sequence_native_experiment.py']+argv

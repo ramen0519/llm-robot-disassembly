@@ -55,7 +55,6 @@ def main(out, release=False):
     checks['paired_contract']=read(parent/'contract_pair_01/verification.json')
     if release:
         import hashlib
-        import sqlite3
         import zipfile
         for name,archive_name in [('beam_transfer_final','beam_transfer_complete.zip'),
                                   ('contract_pair_transfer/query','tray_case_transfer.zip'),
@@ -83,9 +82,11 @@ def main(out, release=False):
         case=read(parent/'contract_pair_transfer/verification.json')
         assert case['retrieved'] and case['new_query_case_excluded'] and not case['live_model_calls']
         checks['latest_pair']=case
-        with sqlite3.connect('file:'+str(ROOT/'.cases/index.sqlite')+'?mode=ro',uri=True) as db:
-            checks['research_case_count']=db.execute('select count(*) from cases').fetchone()[0]
-        assert checks['research_case_count']==0
+        # Audit the historical release using its immutable run evidence.
+        initial = read(parent/'battery_one_target/frozen_index.json')
+        assert not initial['memory_off'] and not initial['evaluation'] and not initial['exclude_families']
+        assert initial['case_ids'] == [] and initial['records'] == []
+        checks['frozen_research_cases_at_run_start'] = len(initial['records'])
     write(out,checks)
     print(json.dumps(checks,ensure_ascii=False))
 if __name__=='__main__':

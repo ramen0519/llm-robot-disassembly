@@ -1,4 +1,5 @@
 """Serial process-local observers. Never step/reset/replay a simulator for evidence."""
+from collections import Counter
 from contextlib import ExitStack
 import sys
 import time
@@ -35,6 +36,40 @@ def returned_locals(method,instance,args,kwargs):
     finally:
         sys.settrace(old)
     return result,observed
+
+
+def summarize_part_ids(parts):
+    unique = sorted(set(parts))
+    # Large unordered sets would contribute arbitrary candidates if truncated to the first few IDs.
+    return dict(count=len(unique), ids=unique) if len(unique) <= 8 else dict(count=len(unique))
+
+
+def summarize_failed_search(checks_by_pose):
+    """Summarize only the verifier calls attached to this target at this DFS node."""
+    outcomes = {'path': Counter(), 'stability': Counter()}
+    directions = []
+    reported_parts = {}
+    poses_with_path = 0
+    for checks in checks_by_pose:
+        poses_with_path += any(row['stage'] == 'path' and row.get('passed') is True for row in checks)
+        for row in checks:
+            stage = row['stage']
+            outcome = row.get('outcome') or 'unknown'
+            outcomes[stage][outcome] += 1
+            if stage == 'stability' and row.get('passed') is False:
+                parts = (row.get('evidence') or {}).get('returned_part_ids')
+                if parts:
+                    reported_parts.setdefault(outcome, set()).update(parts)
+            direction = row.get('direction')
+            if stage == 'path' and direction is not None and direction not in directions:
+                directions.append(direction)
+    summary = dict(pose_trials=sum(bool(checks) for checks in checks_by_pose),
+                   pose_trials_with_path=poses_with_path, tested_force_directions_xyz=directions,
+                   path_outcomes=dict(outcomes['path']), stability_outcomes=dict(outcomes['stability']))
+    if reported_parts:
+        summary['stability_reported_parts_by_outcome'] = {
+            outcome: summarize_part_ids(parts) for outcome, parts in reported_parts.items()}
+    return summary
 
 
 class Observer:
@@ -100,6 +135,7 @@ class Observer:
                         np.savez_compressed(self.run/row['trajectory'],joint_q=np.asarray(result[1]))
                         outcome='pass' if passed else ('timeout' if local.get('t_plan',0)>planner.max_time else 'path_search_failed')
                     else:
+                        row['gravity_cm_s2'] = np.asarray(planner.sim.options.gravity).tolist()
                         row.update(fixed=list(planner.parts_fix),free=list(planner.parts_move))
                         if passed: outcome='pass'
                         elif local.get('parts_disconnected'): outcome='initial_disconnected'

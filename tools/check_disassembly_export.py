@@ -8,6 +8,7 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from caseplanner.io import digest,location,read,sha
+from caseplanner.intake import source_identity
 
 
 def check(file):
@@ -23,7 +24,22 @@ def check(file):
         if p.is_absolute() or '..' in p.parts or ':' in item or chr(92) in item or sha(root/p)!=expected:
             raise ValueError('broken relative artifact: '+item)
     geometry=read(root/'input/geometry.json')
-    if digest(geometry['source_files'])!=d['source_hash']: raise ValueError('source inventory')
+    intake = geometry.get('cad_intake') or {}
+    scope = intake.get('scope', 'whole')
+    part_ids = {part['part_id'] for part in geometry['parts']}
+    if set(d['part_mapping']) != part_ids or ('cad_intake' in d and d['cad_intake'] != geometry.get('cad_intake')):
+        raise ValueError('export differs from the prepared CAD')
+    identity = source_identity(geometry['source_files'], scope, intake.get('parent_sha256'),
+                               intake.get('selected_root'), part_ids)
+    if identity != geometry['source_hash'] or identity != d['source_hash']:
+        raise ValueError('source inventory')
+    if scope == 'repeated-module':
+        census_file = 'input/source/census.json'
+        if census_file not in hashes:
+            raise ValueError('missing derived CAD census')
+        census = read(root/census_file)
+        if (census.get('scope'), census.get('selected_root')) != (scope, intake['selected_root']):
+            raise ValueError('derived CAD occurrence root differs from its census')
     for k,expected in geometry['source_files'].items():
         if hashes['input/source/'+k]!=expected: raise ValueError('source hash changed')
     for pid,row in d['part_mapping'].items():
@@ -41,7 +57,19 @@ def check(file):
                 trajectory=read(root/record).get('trajectory')
                 if trajectory:
                     require_artifact(trajectory)
-        for event in read(root/'incidents.json'):
+        if 'incidents.json' in hashes:
+            incidents = read(root/'incidents.json')
+        else:
+            # The official GNN records all physical checks, but never opens memory incidents.
+            require_artifact('settings.json')
+            if (root/'incidents.json').exists() or read(root/'settings.json').get('mode') != 'gnn':
+                raise ValueError('missing packaged evidence: incidents.json')
+            require_artifact('gnn/settings.json')
+            native = read(root/'gnn/settings.json')
+            if (native.get('generator'), native.get('planner')) != ('learn', 'dfs'):
+                raise ValueError('expected native GNN/DFS evidence')
+            incidents = ()
+        for event in incidents:
             rep=event['representative']
             if rep.get('png'):
                 require_artifact(rep['png'])

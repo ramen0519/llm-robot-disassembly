@@ -37,3 +37,6 @@ tmp/
 .cases/
 evidence/
 # Only explicitly reviewed historical files under runs are tracked.
+# Machine-local evaluation data and generated demo previews
+datasets/
+examples/desktop_demo/*.png

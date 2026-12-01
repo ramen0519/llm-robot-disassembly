@@ -7,25 +7,27 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import call, patch
 import warnings
 
-ROOT = Path('C:/dev/disassembly_codex_ready_v2')
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import local_api_key as keys
-import start_skill_smoke as launcher
-import run_skill_experiment as experiment
+import astra_cases_windows as launcher
 from types import SimpleNamespace
 
 DUMMY = 'unit-test-placeholder-not-an-api-key'
 
 
+@unittest.skipUnless(os.name == 'nt', 'Windows DPAPI is required')
 class LocalKeyTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='dpapi_test_', dir=ROOT / 'runs/persistent_key_setup_20261017')
+        self.temp = tempfile.TemporaryDirectory(prefix='planner_dpapi_test_')
         self.root = Path(self.temp.name)
-        self.assertTrue(self.root.is_relative_to(ROOT / 'runs/persistent_key_setup_20261017'))
         self.addCleanup(self.temp.cleanup)
+        boundary = patch.object(keys, 'ROOT', self.root)
+        boundary.start()
+        self.addCleanup(boundary.stop)
         guard = patch('urllib.request.OpenerDirector.open', side_effect=AssertionError('network_forbidden'))
         self.network = guard.start()
         self.addCleanup(guard.stop)
@@ -43,7 +45,7 @@ class LocalKeyTests(unittest.TestCase):
         child_env = dict(os.environ)
         child_env.pop('OPENAI_API_KEY', None)
         command = [sys.executable, '-B', '-c',
-            "import sys; from pathlib import Path; sys.path.insert(0,'tools'); from local_api_key import load_key; assert load_key(Path(sys.argv[1])); print('LOADED_WITHOUT_ENV')", str(self.root)]
+            "import sys; from pathlib import Path; sys.path.insert(0,'tools'); import local_api_key as keys; keys.ROOT=Path(sys.argv[1]); assert keys.load_key(keys.ROOT); print('LOADED_WITHOUT_ENV')", str(self.root)]
         child = subprocess.run(command, cwd=ROOT, env=child_env, capture_output=True, text=True, timeout=20)
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertEqual(child.stdout.strip(), 'LOADED_WITHOUT_ENV')
@@ -197,46 +199,23 @@ class LocalKeyTests(unittest.TestCase):
         save.assert_not_called()
         self.assertNotIn(DUMMY, output.getvalue())
 
-    def test_registered_key_reaches_launcher_child_without_argv_leak(self):
+    def test_astra_passes_credential_only_in_child_environment(self):
         keys.save_key(DUMMY, self.root)
-        recorder = Mock(side_effect=lambda command, cwd, output: self.record_child(command))
-        output = self.root / 'runs/one_run'
-        output.parent.mkdir()
-        library = self.root / 'library'
-        library.mkdir()
-        for name in ('library.json', 'memory.json'):
-            (library / name).write_text('{}')
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), \
-             patch.object(launcher, 'preserved_artifacts', return_value={}), \
-             contextlib.redirect_stdout(io.StringIO()) as text:
-            with keys.key_environment(self.root) as source:
-                self.assertEqual(launcher._launch_ready(self.root, output, library, recorder, source), 0)
+             patch.object(launcher.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(launcher.main(['--credential-root', str(self.root), '--', '--mode', 'astra']), 0)
+            command = run.call_args.args[0]
+            child = run.call_args.kwargs['env']
+            self.assertEqual(child['OPENAI_API_KEY'], DUMMY)
+            self.assertIn('OPENAI_API_KEY/u', child['WSLENV'].split(':'))
+            self.assertNotIn(DUMMY, ' '.join(command))
             self.assertEqual(os.environ['OPENAI_API_KEY'], '')
-        self.assertNotIn(DUMMY, text.getvalue())
-        for path in output.rglob('*'):
-            if path.is_file(): self.assertNotIn(DUMMY.encode(), path.read_bytes())
-        recorder.assert_called_once()
 
-    def record_child(self, command):
-        self.assertEqual(os.environ['OPENAI_API_KEY'], DUMMY)
-        self.assertNotIn(DUMMY, ' '.join(command))
-        return {'exit_code': 0}
-
-    def test_direct_live_entrypoint_loads_registered_key_without_api(self):
-        keys.save_key(DUMMY, self.root)
-        def execute(args):
-            self.assertEqual(os.environ['OPENAI_API_KEY'], DUMMY)
-            return 0
-        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), patch.object(experiment, 'ROOT', self.root), \
-             patch.object(experiment, 'execute', side_effect=execute) as child:
-            self.assertEqual(experiment.launch(SimpleNamespace(allow_live_api=True)), 0)
-            self.assertEqual(os.environ['OPENAI_API_KEY'], '')
-            child.assert_called_once()
-
-    def test_direct_offline_entrypoint_never_reads_stored_key(self):
-        with patch.object(keys, 'load_key', side_effect=AssertionError('no_key_needed')), \
-             patch.object(experiment, 'execute', return_value=0):
-            self.assertEqual(experiment.launch(SimpleNamespace(allow_live_api=False)), 0)
+    def test_gnn_and_help_skip_key_store(self):
+        with patch.object(keys, 'key_environment', side_effect=AssertionError('unexpected key lookup')), \
+             patch.object(launcher.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+            for options in (['--mode', 'gnn'], ['--help']):
+                self.assertEqual(launcher.main(['--', *options]), 0)
 
 
 if __name__ == '__main__':

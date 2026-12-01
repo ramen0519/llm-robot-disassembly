@@ -25,6 +25,15 @@ G=dict(decision='create',applies_when='Given the same observed geometric context
 A=step('0','1','C',['T','C','B'],['T','B'])
 B=step('1','2','T',['T','B'],['B'],3)
 O=dict(stage='path',outcome='path_search_failed',evidence=None,check_id=None)
+class SearchClock(unittest.TestCase):
+    def test_explicit_unlimited_and_existing_limits(self):
+        from tools.run_disassembly import parser
+        base = ['--input', 'input.step', '--assembly', 'example', '--family', 'example', '--run', 'new']
+        for flags, expected in [([], 180), (['--seconds', '23'], 23), (['--no-time-limit'], None)]:
+            with self.subTest(flags=flags):
+                self.assertEqual(parser().parse_args(base + flags).seconds, expected)
+
+
 class TerminalInput(unittest.TestCase):
     def test_initial_two_part_node_owns_the_native_final_removal(self):
         from types import SimpleNamespace

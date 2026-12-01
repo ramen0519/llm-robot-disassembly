@@ -1,0 +1,14 @@
+{
+  "schema": "astra-native-cases/1",
+  "model": "gpt-6.2-astra",
+  "endpoint": "https://api.openai.com/v1/responses",
+  "input_usd_per_million": "8",
+  "output_usd_per_million": "40",
+  "max_output_tokens": 4096,
+  "reasoning_effort": "medium",
+  "response_timeout_seconds": 150,
+  "max_request_context_tokens": 96000,
+  "image_reserve_tokens_each": 4096,
+  "network_automatic_retries": 0,
+  "price_basis": "OpenAI Standard <=272k input tokens, 2026-11-27; uncached input plus all output including reasoning; program estimate, not invoice"
+}

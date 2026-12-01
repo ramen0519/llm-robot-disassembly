@@ -12,6 +12,6 @@ Paper: Tian et al., ASAP: Automated Sequence Planning for Complex Robotic Assemb
 
 ## Runtime packages
 
-See requirements-orchestrator.txt and the historical requirements-orchestrator.lock.txt. The host and ASAP Python environments are separate. Each dependency retains its own license.
+The Windows desktop launcher uses Python and Tk. The WSL worker uses the pinned ASAP/RedMax environment. The image encoder and STEP reader use the assets described in [the current runtime guide](docs/ASTRA_CASES_V1.md). Each dependency retains its own license.
 
 No new license grant for the author's project code is inferred from making the repository public. A project-wide license can be added by the repository owner later.
