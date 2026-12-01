@@ -14,7 +14,7 @@ from .astra import Astra,Fixture,ModelError
 from .io import append,digest,read,sha,write
 from .memory import Encoder,Incidents,Library,PAIRS,case_domain,validate_guidance
 from .observe import Limit, Observer, summarize_part_ids, summarize_failed_search
-from .relation_lessons import make_lesson
+from .relation_lessons import DELIVERY, make_lesson
 from .relations import Geometry, METHOD, compact_query
 from .scoring import support_metrics
 from .gravity import DEFAULT_STABILITY_GRAVITY, GravityError, gravity_vector, research_physics
@@ -151,6 +151,7 @@ class Session:
                 self.event('relation_query_error',incident=e['id'],error=str(error))
         self.lookups.append(dict(incident=e['id'],check_id=obs['check_id'],method=METHOD,status=lookup_status,
                                  index=self.library.index,relation_index=getattr(self.library,'relation_index',None),
+                                 delivery_format=DELIVERY,
                                  failure_relation=query,hit_ids=[h['case_id'] for h in hits],hits=hits))
         self.last_feedback[last['parent_uid']]=(obs,hits)
         self.event('target_exhausted',incident=e['id'],representative=e['representative'],attempt_ids=e['failures'][-1],lookup=self.lookups[-1])
@@ -346,12 +347,12 @@ class Session:
                 reply=self.model.guidance(e,facts)
                 outcome['guidance']=reply
                 if validate_guidance(reply,facts) and not self.args.evaluation and self.args.mode=='astra':
-                    lesson = make_lesson(e,reply,query,geometry)
+                    lesson = make_lesson(e,reply,query,geometry,facts)
                     if lesson:
                         outcome['case_id']=self.library.register(e,reply,facts,self.args.family,self.run,
                                                                  self.embeddings.get(e['id']),lesson)
                     else:
-                        outcome['guidance_status']='no_cited_intervening_removal'
+                        outcome['guidance_status']='missing_verified_relation_or_citation'
         except Exception as exc:
             outcome['guidance_error']=str(exc)
         self.registrations.append(outcome)

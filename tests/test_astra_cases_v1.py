@@ -205,7 +205,10 @@ class Contract(unittest.TestCase):
         model=Astra(self.run,self.geom,CFG,3,'1',transport=self.response)
         self.assertEqual(model.rank(self.state,['T','C'],None,[]),(['T','C'],[]))
         next_state=dict(self.state,state_id='branch_after_backtracking')
-        hits=[dict(case_id='case1',applies_when='A',strategy='B',similarity=.8)]
+        from test_relation_lessons import recovery_sample
+        from caseplanner.relation_lessons import retrieve
+        _,_,_,card=recovery_sample('case1','A','B')
+        hits=retrieve({'case1':('hash',card)},card['failure'])
         model.rank(next_state,['C'],{'target_part':'T','result':'path/path_search_failed','evidence':None},hits)
         a,b=self.bodies
         self.assertEqual([x['type'] for x in a['input'][0]['content']],['input_text','input_image','input_image'])
@@ -214,7 +217,9 @@ class Contract(unittest.TestCase):
         pkt=json.loads(b['input'][0]['content'][0]['text'])
         self.assertNotIn('geometry',pkt)
         self.assertEqual(pkt['state'],next_state)
-        self.assertEqual(set(pkt['guidance'][0]),{'case_id','applies_when','strategy'})
+        self.assertEqual(set(pkt['guidance'][0]),{'case_id','source_run','delivery_format','lesson_sha256',
+            'similarity','match','past_observation','astra_guidance'})
+        self.assertEqual(pkt['guidance'][0]['astra_guidance'],hits[0]['astra_guidance'])
     def test_malformed_rank_does_not_dispatch_physics(self):
         def wrong(*a):
             body=self.response(*a);body['output'][0]['content'][0]['text']='{}';return body

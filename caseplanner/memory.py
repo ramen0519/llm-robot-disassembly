@@ -9,7 +9,8 @@ import numpy as np
 from PIL import Image
 from . import CASE_COLLECTION
 from .images import CAMERA
-from .relation_lessons import freeze_relations, relation_digest, retrieve
+from .guidance import validate_guidance, verified
+from .relation_lessons import DELIVERY, MEMBERSHIP, freeze_relations, relation_digest, retrieve, adapt_card, required_checks, check_file, verify_checks
 from .relations import METHOD, RANKING
 from .io import digest, location, read, sha, write
 
@@ -61,24 +62,6 @@ def normalized(vector):
     return vector/np.linalg.norm(vector)
 
 
-def validate_guidance(reply,facts):
-    fields={'decision','applies_when','strategy','evidence_refs','skip_reason'}
-    if not isinstance(reply,dict) or set(reply)!=fields: raise ValueError('guidance fields')
-    refs=reply['evidence_refs']
-    if not isinstance(refs,list) or not all(isinstance(r,str) and r in facts for r in refs):
-        raise ValueError('invalid evidence reference')
-    if reply['decision']=='skip':
-        if reply['applies_when'] is not None or reply['strategy'] is not None or not isinstance(reply['skip_reason'],str) or not reply['skip_reason'].strip():
-            raise ValueError('invalid skip')
-        return False
-    refs=reply['evidence_refs']
-    if (reply['decision']!='create' or reply['skip_reason'] is not None or
-        not all(isinstance(reply[k],str) and 0<len(reply[k].strip())<=700 for k in ('applies_when','strategy')) or
-        not isinstance(refs,list) or not refs or not all(isinstance(r,str) and r in facts for r in refs)):
-        raise ValueError('ungrounded guidance contract')
-    return True
-
-
 class Incidents:
     def __init__(self,run_id,settings):
         self.run_id=run_id
@@ -114,19 +97,6 @@ class Incidents:
         return solved
 
 
-def verified(chain,start,target):
-    if not chain or chain[-1]['part']!=target: return False
-    node=start
-    remaining=None
-    for step in chain:
-        before,after=set(step['before']),set(step['after'])
-        if (step['parent_uid']!=node or not step['accepted'] or not step['physics_pass'] or
-            step['part'] not in before or before-{step['part']}!=after or (remaining is not None and before!=remaining)):
-            return False
-        node,remaining=step['child_uid'],after
-    return True
-
-
 def case_domain(backend, profile, *, offline=False):
     domain = 'offline_contract' if offline else 'research'
     if backend != 'redmax' or profile not in ('asap', 'earth'):
@@ -142,7 +112,7 @@ CASE_DOMAINS = {case_domain('redmax', profile, offline=offline)
 
 
 class Library:
-    def __init__(self,root,excluded=(),enabled=True,frozen_file=None,domain='research',excluded_source=None):
+    def __init__(self,root,excluded=(),enabled=True,frozen_file=None,domain='research',excluded_source=None, *, allow_source_membership=False):
         if domain not in CASE_DOMAINS: raise ValueError('invalid case domain')
         self.domain=domain
         self.root=location(root)
@@ -171,6 +141,8 @@ class Library:
         snapshot = None
         if frozen_file is not None:
             snapshot=read(frozen_file)
+            if snapshot.get('snapshot_type') == MEMBERSHIP and not allow_source_membership:
+                raise ValueError('membership-only manifest is not a frozen delivery snapshot; use frozen_index.json')
             if snapshot.get('collection') != CASE_COLLECTION or snapshot.get('domain') != domain:
                 raise ValueError('pinned case index belongs to another collection or domain')
             records=snapshot['records']
@@ -186,7 +158,7 @@ class Library:
                 self.frozen=[available[cid] for cid,h in pairs]
         self.index = self._index_digest([[c['id'], c['bundle_sha256']] for c in self.frozen])
 
-        self.relations = freeze_relations(self.root, domain, CASE_COLLECTION, self.frozen, enabled, snapshot)
+        self.relations, self.relation_exclusions = freeze_relations(self.root, domain, CASE_COLLECTION, self.frozen, enabled, snapshot)
         self.relation_records = [[cid, val[0]] for cid,val in self.relations.items()]
         self.relation_index = relation_digest(self.index, self.relation_records)
 
@@ -200,7 +172,9 @@ class Library:
         records = [dict(id=c['id'], source_run=c['run_id'], family=c['family'], bundle_sha256=c['bundle_sha256'])
                    for c in self.frozen]
         return dict(collection=CASE_COLLECTION, domain=self.domain, index=self.index,
-                    retrieval_method=METHOD, ranking_policy=RANKING, relation_index=self.relation_index, relation_records=self.relation_records,
+                    retrieval_method=METHOD, ranking_policy=RANKING, delivery_format=DELIVERY,
+                    relation_index=self.relation_index, relation_records=self.relation_records,
+                    excluded_relation_count=len(self.relation_exclusions), relation_exclusions=dict(self.relation_exclusions),
                     case_ids=[c['id'] for c in records], records=records)
 
     def register(self,event,guide,facts,family,run,embedding,relation_lesson=None):
@@ -226,7 +200,10 @@ class Library:
         if relation_lesson is not None:
             if relation_lesson['case_id']!=cid or relation_lesson['schema']!=METHOD:
                 raise ValueError('relation lesson origin mismatch')
-            bundle['relation_lesson']=relation_lesson
+            if relation_lesson.get('delivery_format') != DELIVERY:
+                raise ValueError('new registrations require the current lesson delivery format')
+            bundle['relation_lesson']=adapt_card(bundle,relation_lesson)
+            refs.update(check_file(check[0]) for check in required_checks(event))
             refs.add('input/surface_distances.json')
             if obs.get('png'):
                 if sha(run/obs['png']) != obs['png_sha256']: raise ValueError('changed representative image')
@@ -238,6 +215,8 @@ class Library:
         for key in ('physics.json','settings.json','input/geometry.json','input/part_mapping.json'):
             if (run/key).exists(): refs.add(key)
         bundle['raw_artifacts']={p:sha(run/p) for p in sorted(refs)}
+        if relation_lesson is not None:
+            verify_checks(event,run,bundle['raw_artifacts'])
         manifest=dict(id=cid,collection=CASE_COLLECTION,family=family,run_id=event['run_id'],stage=obs['stage'],outcome=obs['outcome'],
                       guidance=guide,bundle_sha256=digest(bundle),embedding=embedding)
         if relation_lesson is not None: manifest['relation_sha256']=digest(relation_lesson)

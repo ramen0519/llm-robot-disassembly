@@ -41,7 +41,7 @@ class RankPrefix:
                 raise ModelError('rank prefix CAD or image mismatch: '+name)
         old_index = read(self.source/'frozen_index.json')
         new_index = read(self.destination/'frozen_index.json')
-        if any(old_index.get(k)!=new_index.get(k) for k in ('index','relation_index','retrieval_method')):
+        if any(old_index.get(k)!=new_index.get(k) for k in ('index','relation_index','retrieval_method','delivery_format')):
             raise ModelError('rank prefix memory snapshot differs')
         old_physics=read(self.source/'physics.json')
         now_physics=read(self.destination/'physics.json')

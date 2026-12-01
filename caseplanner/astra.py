@@ -21,6 +21,10 @@ RANK = (
     "only when their conditions match. Echo both correlation IDs."
 )
 REPLAN = (
+    " Use only current state and valid_candidates for the new ranking. All part IDs, attempts and checks in "
+    "a retrieved past_observation and astra_guidance refer to its source_run. Match roles and geometry to the "
+    "current state. The past observation records a verified sequence. The original author guidance is a conditional "
+    "proposal whose cause and transfer are unproven. You may apply none. Current feasibility requires the physics checks."
     " failure.result and failure.evidence refer to the final attempted stage. Use observed_search for "
     "all checks of that target at this state. Endpoint neighbours indicate proximity only. A timeout "
     "or an unobserved cause does not establish a collision or rule out the part in another state. Initial CAD relations compare surface spread and relative placement. A stability-reported part and a path endpoint neighbour have distinct roles. Axis alignment is the unsigned cosine to the long/short axes of the target, then the neighbour; null denotes an unobservable axis. Scaled center distance divides by the sum of the two surface radii. Check each offered lesson against the current parts. Match values describe relative similarity, not probability of recovery. Applying zero lessons is valid. An earlier verified removal is an option, not a required cause."
@@ -147,11 +151,11 @@ class Astra:
         issue=None
         for attempt in range(self.attempts):
             req=uuid.uuid4().hex
-            packet=dict(request_id=req,state=state,valid_candidates=ids,failure=feedback,
-                        guidance=[{k:h[k] for k in ('case_id','applies_when','strategy')} for h in hits])
-            for item,hit in zip(packet['guidance'],hits):
-                if 'components' in hit:
-                    item['match']={key:round(value,2) for key,value in hit['components'].items()}
+            guidance = [dict(case_id=h['case_id'], source_run=h['source_run'], delivery_format=h['delivery_format'],
+                             lesson_sha256=h['lesson_sha256'], similarity=round(h['similarity'], 4),
+                             match={k:round(v, 2) for k,v in h['components'].items()},
+                             past_observation=h['past_observation'], astra_guidance=h['astra_guidance']) for h in hits]
+            packet=dict(request_id=req,state=state,valid_candidates=ids,failure=feedback,guidance=guidance)
             if issue: packet['correction']=issue
             first=self.previous is None
             if first:

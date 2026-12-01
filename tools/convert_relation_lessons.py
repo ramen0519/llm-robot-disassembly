@@ -15,7 +15,8 @@ from caseplanner import CASE_COLLECTION
 from caseplanner.images import Scene
 from caseplanner.io import digest, location, read, sha, write
 from caseplanner.memory import Library, validate_guidance, verified
-from caseplanner.relation_lessons import entry, make_lesson, publish_supplement, read_supplement, retrieve
+from caseplanner.relation_lessons import (DELIVERY, MEMBERSHIP, Unavailable, entry, make_lesson,
+                                          adapt_card, publish_supplement, read_supplement, retrieve, verify_checks)
 from caseplanner.relations import Geometry, METHOD, RANKING
 
 
@@ -52,12 +53,23 @@ def convert(raw, store):
     bundle=read(store/cid/'case.json')
     if digest(bundle)!=raw['bundle_sha256']:
         raise ValueError('bundle hash mismatch: '+cid)
-    if raw.get('relation_sha256'):
-        return None  # Already registered natively with this schema.
-    event, guide=bundle['event'],bundle['guidance']
-    if (bundle['collection']!=CASE_COLLECTION or
-            (bundle['domain'].startswith('research') and event.get('guidance_provider')!='openai_responses')):
-        raise ValueError('unexpected lesson provenance')
+    event, guide=bundle['event'],bundle.get('guidance')
+    if not isinstance(guide,dict) or not isinstance(bundle.get('facts'),dict):
+        raise Unavailable('missing_original_guidance_or_source_facts')
+    try:
+        created=validate_guidance(guide,bundle['facts'])
+    except ValueError as error:
+        raise Unavailable('invalid_original_guidance: '+str(error)) from error
+    if not created:
+        raise Unavailable('author_skipped')
+    if bundle['collection']!=CASE_COLLECTION:
+        raise ValueError('unexpected lesson collection')
+    if bundle['domain'].startswith('research') and event.get('guidance_provider')!='openai_responses':
+        raise Unavailable('missing_research_author_provenance')
+    chain, target = event['chain'], event['target']
+    if event['state']!='resolved' or not verified(chain,event['node'],target):
+        raise Unavailable('unverified_recovery')
+    verify_checks(event,store/cid/'evidence',bundle.get('raw_artifacts', {}))
     run=source_dir(bundle['source_dir'])
     geom,attempts,files=inputs(run)
     recorded=bundle['raw_artifacts']
@@ -72,12 +84,8 @@ def convert(raw, store):
         if sha(run/rel)!=recorded[rel]:
             raise ValueError('original detector bytes differ: '+key)
         return read(run/rel)
-    chain=event['chain']
-    target=event['target']
-    if (cid!=event['id'] or raw['run_id']!=event['run_id'] or raw['family']!=bundle['family']
-            or not validate_guidance(guide,bundle['facts']) or event['state']!='resolved'
-            or not verified(chain,event['node'],target)):
-        raise ValueError('unverified recovery: '+cid)
+    if cid!=event['id'] or raw['run_id']!=event['run_id'] or raw['family']!=bundle['family']:
+        raise ValueError('case identity mismatch: '+cid)
     rep=event['representative']; failure=check(rep['check_id'])
     before=set(chain[0]['before'])
     attempt=attempts[failure['attempt']]
@@ -88,7 +96,7 @@ def convert(raw, store):
         raise ValueError('failure does not match original check: '+cid)
     required={'failure',chain[-1]['attempt']}
     if not required.issubset(guide['evidence_refs']):
-        raise ValueError('missing original failure or final acceptance reference')
+        raise Unavailable('missing_failure_or_target_reference')
     for step in chain:
         a=attempts[step['attempt']]
         if (step['attempt_index']<=event['failure_attempt_index'] or a['accepted'] is not True
@@ -99,13 +107,13 @@ def convert(raw, store):
             c=check(k)
             return (k in a['checks'] and c['passed'] is True and c['stage']==stage and
                     c['attempt']==step['attempt'] and c['target']==step['part'])
-        if not passed(step['path_check'],'path') or not any(passed(k,'stability') for k in step['stability_checks']):
+        if not passed(step['path_check'],'path') or not step['stability_checks'] or not all(passed(k,'stability') for k in step['stability_checks']):
             raise ValueError('path/stability check missing: '+step['attempt'])
-    lesson=make_lesson(event,guide,geom.failure(rep,before),geom)
+    lesson=make_lesson(event,guide,geom.failure(rep,before),geom,bundle['facts'])
     if not lesson:
-        raise ValueError('insufficient evidence for a transferable relation: '+cid)
+        raise Unavailable('insufficient_relation_or_recovery_evidence')
     lesson['source_files_sha256']=files
-    return entry(raw['bundle_sha256'],lesson)
+    return entry(raw['bundle_sha256'],adapt_card(bundle,lesson))
 
 
 def replay_run(run, library):
@@ -139,10 +147,25 @@ def main():
     if not (store/'index.sqlite').is_file(): raise ValueError('existing case library required')
     output.mkdir(parents=True,exist_ok=False)
     before=Library(store,domain=args.domain,frozen_file=args.frozen_index)
-    pending={}
+    pending, exclusions = {}, {}
+    origins = Counter()
+    v1 = read_supplement(store,args.domain,CASE_COLLECTION,legacy=True)
     for raw in before.frozen:
-        row=convert(raw,store)
-        if row: pending[raw['id']]=row
+        cid = raw['id']
+        if cid in before.relations:
+            _, card = before.relations[cid]
+            pending[cid] = entry(raw['bundle_sha256'], card)
+            origins['native' if raw.get('relation_sha256') else 'derived'] += 1
+            continue
+        reason = before.relation_exclusions.get(cid)
+        if reason != 'missing_relation_evidence' or args.frozen_index:
+            exclusions[cid] = reason or 'outside_pinned_delivery_set'
+            continue
+        try:
+            pending[cid] = convert(raw,store)
+            origins['reconstructed_from_checks'] += 1
+        except (Unavailable, KeyError, FileNotFoundError) as error:
+            exclusions[cid] = str(error)
     # Readers see either the previous complete JSON or the next. Re-running is idempotent.
     with closing(sqlite3.connect(str(store/'index.sqlite'),timeout=30)) as db, db:
         db.execute('BEGIN IMMEDIATE')
@@ -150,10 +173,14 @@ def main():
         publish_supplement(store,args.domain,CASE_COLLECTION,old,pending)
     # A concurrent new registration cannot enter this conversion or its evaluation replay.
     base={k:v for k,v in before.snapshot().items() if k in ('collection','domain','index','case_ids','records')}
+    base['snapshot_type'] = MEMBERSHIP
     write(output/'source_membership.json',base)
-    after=Library(store,domain=args.domain,frozen_file=output/'source_membership.json')
+    after=Library(store,domain=args.domain,frozen_file=args.frozen_index or output/'source_membership.json',
+                  allow_source_membership=args.frozen_index is None)
     selected={r['id']:r['family'] for r in before.frozen}
-    cards={cid:after.relations[cid] for cid in selected}
+    cards = after.relations
+    if set(pending) != set(cards):
+        raise ValueError('converted and eligible delivery sets differ')
     counts=Counter(c['failure']['stage'] for _,c in cards.values())
     replays=[]
     for cid,(_,card) in cards.items():
@@ -175,11 +202,15 @@ def main():
                                         records=[[r['id'],r['bundle_sha256']] for r in eligible])))
         write(output/'replay_membership.json',filtered)
         candidates=Library(store,domain=args.domain,excluded={family},excluded_source=parent,
-                           frozen_file=output/'replay_membership.json')
+                           frozen_file=output/'replay_membership.json',allow_source_membership=True)
+        write(output/'replay_frozen_index.json',candidates.snapshot())
         write(output/'failure_replay.json',dict(source=str(run),excluded_family=family,
               snapshot=candidates.snapshot(),queries=replay_run(run,candidates)))
     write(output/'frozen_index.json',after.snapshot())
-    report=dict(method=METHOD,source_index=before.index,relation_index=after.relation_index,
+    report=dict(method=METHOD,delivery_format=DELIVERY,source_index=before.index,relation_index=after.relation_index,
+                examined=len(before.frozen),eligible=len(cards),excluded=len(exclusions),exclusions=exclusions,
+                exclusion_counts=dict(Counter(exclusions.values())),source_types=dict(origins),
+                original_v1_members=sum(k in v1 for k in pending),
                 converted=len(pending),added=sum(cid not in old for cid in pending),source_families=len(set(selected.values())),
                 stages=dict(counts),unknown_blocker=sum(c['failure']['stage']=='path' and c['confirmed_obstruction'] is None for _,c in cards.values()),
                 leave_family_out_queries=len(replays),with_hits=sum(bool(r['hit_ids']) for r in replays),

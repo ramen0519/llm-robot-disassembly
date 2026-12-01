@@ -56,14 +56,43 @@ STEP/STP는 원본 CAD를 지정한다. OBJ 한 파일은 `o`로 구분된 부�
 
 ## 교훈의 저장과 검색
 
-원래 사건·검사·Astra 원문은 사례 ID로 추적한다. 기존 31건은 운영 기억 폴더의 `relational_lessons_v1.json`에 변환본을 저장했다. 이후에 해결된 사건은 `case.json`의 `relation_lesson`에 같은 형식으로 저장한다. Astra가 실제로 인용한 중간 제거 중 가장 먼저 채택된 단계와 목표 제거의 경로·안정성 통과를 연결한다. 검색으로 전달하는 문구는 이 측정과 근거를 사용해 조립품 번호 없이 작성한다.
+한 사례에는 실제로 일어난 일과 Astra가 거기서 도출한 제안이 함께 들어 있다. 두 기록은 같은 사례 ID, 실행 ID, 검사·시도 ID로 연결된다.
 
-- **실패 종류와 부품 역할**. 경로 실패에서는 검사 종료 위치에서 가까웠던 부품을 사용한다. 안정성 실패에서는 해당 검사기가 직접 반환한 부품을 사용한다. 각 참여 부품의 형상과 상대 배치는 CAD의 초기 조립 좌표에서 측정한다. 해당 상태에서 남아 있는 부품만 비교한다.
-- **형상과 위치**. 원래 XYZ 바운딩박스 치수와 표면 중심을 mm로 보관한다. 검색은 삼각형 면적을 반영한 주축별 표면 퍼짐 비율과 표면 중심 기준 반경을 사용한다. 두 부품의 반경 비, 중심 거리와 최소 표면 간격을 크기에 맞춰 비교한다. 긴 축·짧은 축의 어느 쪽에 이웃이 놓이는지는 부호 없는 각도로 비교하고 대칭 때문에 축을 정할 수 없으면 해당 값을 비워 둔다. 좌표 원점, 제품 회전과 부품 번호가 달라도 같은 관계를 비교할 수 있다.
-- **순위**. 여러 관련 부품을 일대일로 대응시킨 뒤 목표 형상, 관련 부품 형상, 초기 배치의 유사도 세 값을 평균한다. 대응되지 않은 부품도 차이에 반영한다. 같은 조건·전략 문구는 한 번만 전달한다. 점수는 후보 사이의 유사도를 나타낸다. Astra가 채택한 교훈은 0개일 수 있다. 측정 관계나 같은 판정의 사례가 없으면 빈 목록으로 탐색을 계속한다.
-- **동결과 이미지**. 실행 시작 시 사례 원본 및 교훈 해시를 함께 고정한다. 해당 실행에서 등록한 교훈은 다음 회차부터 조회한다. 대표 PNG는 근거로 보관하고, 과거 방식의 DINO 특징까지 보관할 때만 `--record-image-embeddings`를 사용한다. `--memory-off` 조건에도 현재 실패의 측정 정보는 동일하게 전달한다.
+| 구분 | 보관하거나 전달하는 내용 |
+|---|---|
+| 객관적 실패 상황 | 허용 탐색이 실패한 단계·판정·대표 검사, 당시 남은 부품, 목표와 관측된 이웃의 초기 CAD 형상·상대 배치. 경로 종료 시 가까이 있던 부품과 안정성 검사기가 지목한 부품은 서로 다른 역할이다. |
+| 검증된 복구 | 실패한 바로 그 상태에서 이어진 채택 제거 전체를 순서대로 보관한다. 각 제거의 시도 ID·부품·추가 지지 수와 원래 목표의 최종 경로·안정성 통과 검사까지 추적한다. |
+| Astra의 교훈 | 등록 당시 응답의 `applies_when`, `strategy`, 순서가 있는 `evidence_refs`를 그대로 쓴다. 재계획 요청의 `astra_guidance`에 세 필드가 들어가고, 과거 측정과 제거 순서는 `past_observation`에 들어간다. |
 
-[31건 변환과 실제 실행 경로 검증](../evidence/relational_lessons_20261201_verified/REPORT.md)
+1. **생성·등록.** 원래 목표를 같은 분기에서 해결하면 Astra가 `create` 또는 `skip`을 결정한다. 등록 시 실패·중간 제거·목표 제거의 인용, 연속된 채택 경로, 검사 파일과 해시를 확인한다. 원문 조건·전략은 각각 최대 700자다. 검증된 사실은 해당 분기에서 그 순서로 제거가 통과했다는 것이다. 다른 순서와의 인과관계와 새 제품에서의 효과는 별도로 검증해야 한다.
+2. **검색.** 현재와 같은 실패 단계·판정·역할의 사례에서 관련 부품들을 일대일로 대응시킨다. 대상 형상, 이웃 형상, 초기 배치 유사도의 평균으로 정렬하고 동점이면 사례 ID순으로 최대 세 건을 고른다. 형상에는 주축별 퍼짐과 크기, 배치에는 중심 거리·표면 간격·크기 비·확인 가능한 축 정렬이 쓰인다. 적용 조건·전략·인용 목록이 모두 정확히 같을 때만 중복을 제거한다. 교훈의 문장이나 이미지는 점수 계산에 들어가지 않는다.
+3. **재계획.** 각 사례의 출처와 유사도, 현재와 비교할 과거 관측, 작성자 원문을 한 묶음으로 보낸다. 모든 중간 제거가 순서대로 들어가며, 자세한 수치는 가까운 이웃과 인용된 제거를 중심으로 담는다. Astra는 현재 후보 중에서만 순위를 정한다. 과거 사례의 ID는 그 사례 안에서만 유효하고, 적용할 교훈이 없으면 빈 목록으로 응답할 수 있다. 후보의 실행 가능성은 ASAP/RedMax가 검사한다. 검색에는 모델 호출이 없다. 원문을 포함한 직렬화 요청은 전송 전에 기존 문맥·호출·비용 한도를 검사한다.
+4. **버전·감사.** 기하 검색은 `initial-cad-part-relations/v1`, 전달은 `astra-verbatim-guidance/v2`다. 기존 `relational_lessons_v1.json`과 네이티브 `case.json`은 원 응답·근거와 대조해 읽고, 변환본은 `relational_lessons_v2.json`에 쓴다. 새 등록은 번들 안에 두 기록을 보관한다. `frozen_index.json`은 전달 형식과 사례별 내용까지 식별한다. 구형 동결 파일로 새 평가를 요청하면 오류가 난다. 원문·필수 근거가 빠지면 변환 기록에 사례와 제외 사유가 남고, 해시 불일치는 무결성 오류로 처리한다. 새로 등록한 사례는 다음 실행부터 검색된다.
+
+### 메모리 OFF와 ON 비교 실행
+
+아래는 기존 02523 회차와 같은 물리 설정을 사용하는 WSL Bash 명령이다. 연구용 사례 저장소가 있는 작업본에서 실행한다. `PAST_RUN`은 해당 제품의 보관 회차, `CAD`는 그 회차에서 사용한 부품별 OBJ 폴더다. `NEW_AUDIT`, `NEW_OFF`, `NEW_ON`에는 서로 다른 새 경로를 지정한다. `CALL_CAP`, `USD_CAP`은 두 회차 각각에 승인한 한도로 설정한다.
+
+~~~bash
+py=/opt/asap-research/envs/asap/bin/python
+collection="$PWD/.cases/astra_20261122_clean"
+"$py" -B tools/convert_relation_lessons.py --store "$collection/asap_gravity" \
+  --output "$NEW_AUDIT" --replay-run "$PAST_RUN"
+
+common=(--mode astra --input "$CAD" --assembled-obj --unit cm --assembly 02523
+  --family official_asap_test --evaluation --no-guidance-generation
+  --config configs/astra_6_2_medium_evaluation.json --store "$collection"
+  --frozen-index "$NEW_AUDIT/replay_frozen_index.json"
+  --rank-policy on-failure --rank-attempts 1 --seed 0
+  --physics-backend redmax --stability-gravity asap --initial-stability-timeout 240
+  --max-grippers 6 --max-poses 3 --max-attempts 128 --max-path 4096 --max-stability 4096
+  --max-planning-parts 64 --seconds 2700 --proximity-mm 0.1
+  --max-calls "$CALL_CAP" --max-usd "$USD_CAP")
+"$py" -B tools/run_disassembly.py "${common[@]}" --memory-off --run "$NEW_OFF"
+"$py" -B tools/run_disassembly.py "${common[@]}" --run "$NEW_ON"
+~~~
+
+첫 명령은 오프라인이며 평가 제품 계열과 확인되는 동일 CAD 출처를 제외한 `replay_frozen_index.json`을 만든다. 뒤의 두 명령은 각각 새 Astra 대화를 여는 유료 실험이다. 버전·CAD·베이스·seed·물리 및 외부 시간 한도를 맞춘다. ON에서 검색된 사례 ID와 모델이 적용했다고 응답한 ID를 따로 확인하고, 완주·검증된 제거 수·최대/누적 지지·비용을 비교한다. `retrieval.json`과 `api.jsonl`에는 실제로 어떤 교훈이 제공됐는지 대조할 기록이 있다.
 
 ## CAD 입력에서 확인하는 것
 
@@ -87,7 +116,7 @@ STEP은 XCAF의 전체 발생 경로, 실제 배치와 단위를 읽는다. 같�
 
 회차 시작에 사례 ID·원본 해시를 `frozen_index.json`에 고정한다. 운영 라이브러리는 `.cases/astra_20261122_clean/asap_gravity/`이며, 첫 Astra 실행이 빈 DB를 만든다. 기본 실험에서는 `--store`를 생략해 같은 라이브러리에 이어서 저장한다. 같은 사건은 한 번만 등록한다. 테스트용 라이브러리는 별도 폴더와 DB의 도메인으로 구분한다.
 
-평가에는 `--evaluation --family 제품계열 --exclude-family 다른평가계열`을 사용한다. 평가용 신규 지침은 운영 인덱스에 들어가지 않는다. 같은 수집분과 운영·시험 구분으로 사전 고정한 모집단은 `--frozen-index 이전회차/frozen_index.json`으로 지정한다. 초기화 이전 목록이나 DB를 지정하면 출처 불일치로 중단된다. paired OFF는 `--memory-off`를 더한다. 새 대화와 동일한 물리·시간 예산을 사용해야 한다.
+평가에는 `--evaluation --family 제품계열 --exclude-family 다른평가계열`을 사용한다. 평가용 신규 지침은 운영 인덱스에 들어가지 않는다. 같은 수집분과 운영·시험 구분으로 v2에서 사전 고정한 모집단은 `--frozen-index`로 지정한다. 초기화 이전 목록이나 DB를 지정하면 출처 불일치로 중단된다. paired OFF는 `--memory-off`를 더한다. 새 대화와 동일한 물리·시간 예산을 사용해야 한다.
 
 `--max-calls`와 `--max-usd`는 순위·교정·지침을 합친 회차 상한이다. 준비와 도움말에는 키가 필요 없다. 유료 모드에는 양수 상한이 필요하다. 네트워크 자동 재전송은 없으며 출력 계약 교정은 기본적으로 최초 포함 두 시도까지다. 오류 후 독립 대화나 휴리스틱으로 계속하지 않는다. 토큰·예약·실제 응답 사용량을 분리한다. 금액은 설정 단가로 계산한 프로그램 추정치다.
 
